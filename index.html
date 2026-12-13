@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>衛星軌道設計 Satellite Orbit Design</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:#071018;color:#e6f0f7}
+header{padding:14px 16px 4px;max-width:1020px;margin:auto}h1{margin:0;font-size:1.5rem}.sub{color:#93aec4;margin:4px 0}
+main{max-width:1020px;margin:auto;padding:10px 14px 20px}
+.presets{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+button{background:#12283c;color:#e6f0f7;border:1px solid #2c587e;border-radius:8px;padding:9px 13px;font-size:.98rem;cursor:pointer}
+button.on{background:#0e7490;border-color:#22d3ee}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px;background:#0d1d2e;border:1px solid #1f3f5c;border-radius:12px;padding:14px}
+.ctl label{display:flex;justify-content:space-between;color:#a9c2d8;font-size:.92rem;margin-bottom:5px}
+.ctl b{color:#7dd3fc}input[type=range]{width:100%}
+canvas{width:100%;height:auto;display:block;background:#0a2438;border:1px solid #1f3f5c;border-radius:12px;margin-top:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:12px 0}
+.card{background:#0d1d2e;border:1px solid #1f3f5c;border-radius:10px;padding:9px 11px}.card b{display:block;font-size:1.18rem;color:#7dd3fc}.card span{color:#8aa6bd;font-size:.8rem}
+.note{color:#a9c2d8;line-height:1.75;font-size:.93rem;background:#0d1d2e;border:1px solid #1f3f5c;border-radius:12px;padding:12px 16px}
+footer{max-width:1020px;margin:auto;padding:0 16px 28px;color:#6f8aa3;font-size:.82rem;line-height:1.6}
+</style>
+</head>
+<body>
+<header><h1>🛰️ 衛星軌道設計</h1><p class="sub">調整高度、傾角與離心率，即時計算週期、速度、地面覆蓋足跡與星下點軌跡。</p></header>
+<main>
+<div class="presets" id="presets"></div>
+<div class="controls">
+<div class="ctl"><label>軌道高度（半長軸高度）<b id="vAlt"></b></label><input type="range" id="alt" min="250" max="40000" step="10" value="550"></div>
+<div class="ctl"><label>軌道傾角 inclination<b id="vInc"></b></label><input type="range" id="inc" min="0" max="180" step="0.1" value="53"></div>
+<div class="ctl"><label>離心率 eccentricity<b id="vEcc"></b></label><input type="range" id="ecc" min="0" max="0.7" step="0.005" value="0"></div>
+<div class="ctl"><label>最小仰角（覆蓋）<b id="vEl"></b></label><input type="range" id="el" min="0" max="40" step="1" value="10"></div>
+</div>
+<canvas id="cv" width="960" height="480"></canvas>
+<div class="grid" id="cards"></div>
+<div class="note" id="note"></div>
+</main>
+<footer>免責聲明：本網站為教育用途的簡化模型（球形地球、二體克卜勒軌道、忽略 J2 攝動、大氣阻力與地形遮蔽；地圖大陸輪廓為示意）。星座數量為面積估算下限加裕度，實際設計需考慮軌道面配置、鏈路預算與法規，數值僅供近似理解。</footer>
+<script>
+(function(){
+"use strict";
+var R=6371, MU=398600.4418, OMEGA_E=7.2921159e-5; // km, km^3/s^2, rad/s
+var PRESETS={
+ ISS:{name:"🛰 ISS 國際太空站",alt:408,inc:51.6,ecc:0.0005,desc:"低地球軌道，約 92.8 分鐘繞行一圈，每天約 15.5 圈，星下點軌跡在 ±51.6° 緯度間擺盪。"},
+ LEO:{name:"📡 LEO 通訊（如 Starlink）",alt:550,inc:53,ecc:0.001,desc:"低軌通訊星座的典型高度：延遲低、但單顆覆蓋小，需要數千顆組成星座。"},
+ SSO:{name:"☀️ SSO 太陽同步",alt:700,inc:98.2,ecc:0.001,desc:"近極地逆行軌道，軌道面隨地球公轉進動，使衛星每次都在相同地方時通過，適合遙測成像。"},
+ GPS:{name:"🧭 GPS 導航（MEO）",alt:20200,inc:55,ecc:0.01,desc:"中地球軌道，週期約 11 小時 58 分（恆星日的一半），24 顆以上即可全球定位。"},
+ GEO:{name:"📺 GEO 地球同步",alt:35786,inc:0,ecc:0,desc:"赤道上空 35,786 km，週期等於恆星日，衛星看似靜止，一顆可覆蓋約三分之一地球。"}
+};
+var params={alt:550,inc:53,ecc:0,el:10};
+
+// --- orbital mechanics (km, s) ---
+function semiMajor(alt){return R+alt;}
+function periodSec(a){return 2*Math.PI*Math.sqrt(a*a*a/MU);}            // Kepler 3rd law
+function circularVel(a){return Math.sqrt(MU/a);}
+function visViva(r,a){return Math.sqrt(MU*(2/r-1/a));}
+function periApo(alt,ecc){var a=semiMajor(alt);
+ return {a:a,rPeri:a*(1-ecc),rApo:a*(1+ecc),altPeri:a*(1-ecc)-R,altApo:a*(1+ecc)-R};}
+// footprint: central half-angle lambda for min elevation elDeg at altitude h
+function footprint(alt,elDeg){
+ var el=elDeg*Math.PI/180;
+ var lambda=Math.acos(Math.min(1,R/(R+alt)*Math.cos(el)))-el;
+ if(lambda<0)lambda=0;
+ var frac=(1-Math.cos(lambda))/2;                 // fraction of Earth's surface (spherical cap)
+ return {lambdaDeg:lambda*180/Math.PI,radiusKm:R*lambda,diameterKm:2*R*lambda,
+   areaKm2:frac*4*Math.PI*R*R,frac:frac,fracPct:frac*100};
+}
+// rough constellation size for continuous global coverage (area bound x overlap margin)
+function constellationCount(alt,elDeg,margin){
+ var f=footprint(alt,elDeg); if(f.frac<=0) return Infinity;
+ return Math.max(1,Math.ceil((margin||1.35)/f.frac));
+}
+// solve Kepler E - e sinE = M
+function keplerE(M,e){var E=M,i;for(i=0;i<50;i++){var d=(E-e*Math.sin(E)-M)/(1-e*Math.cos(E));E-=d;if(Math.abs(d)<1e-12)break;}return E;}
+// sub-satellite point at time t (s). nodeLon0 = initial ascending-node longitude (deg).
+function subPoint(p,t,nodeLon0){
+ var a=semiMajor(p.alt), T=periodSec(a), e=p.ecc, inc=p.inc*Math.PI/180;
+ var M=(2*Math.PI*t/T)%(2*Math.PI);
+ var E=keplerE(M,e);
+ var nu=Math.atan2(Math.sqrt(1-e*e)*Math.sin(E),Math.cos(E)-e); // true anomaly = argument of latitude (argPeri=0)
+ var r=a*(1-e*Math.cos(E));
+ var lat=Math.asin(Math.sin(inc)*Math.sin(nu));
+ var lonInertial=Math.atan2(Math.cos(inc)*Math.sin(nu),Math.cos(nu));
+ var lon=lonInertial-OMEGA_E*t+(nodeLon0||0)*Math.PI/180;
+ lon=((lon*180/Math.PI+540)%360)-180;
+ return {lat:lat*180/Math.PI,lon:lon,r:r,alt:r-R,nu:nu*180/Math.PI};
+}
+function groundTrack(p,orbits,n){
+ orbits=orbits||1;n=n||360;var T=periodSec(semiMajor(p.alt)),pts=[],i;
+ for(i=0;i<=n;i++) pts.push(subPoint(p,T*orbits*i/n,0));
+ return pts;
+}
+function ssoInclination(alt){ // approx required inclination for sun-sync (J2 nodal precession = 0.9856 deg/day)
+ // cos i = -(dOmega/dt) * ... use standard approx: cos i ≈ -0.0989*(R/(R+alt))^3.5 ... sign: retrograde
+ var a=semiMajor(alt);
+ var cosi=-0.0989*Math.pow(a/R,3.5); // calibrated: 700km -> ~98.2deg
+ cosi=Math.max(-1,Math.min(1,cosi));
+ return Math.acos(cosi)*180/Math.PI;
+}
+function compute(p){
+ var pa=periApo(p.alt,p.ecc), T=periodSec(pa.a), f=footprint(p.alt,p.el);
+ return {a:pa.a,periodSec:T,periodMin:T/60,periodH:T/3600,revsPerDay:86400/T,
+  vCirc:circularVel(pa.a),vPeri:visViva(pa.rPeri,pa.a),vApo:visViva(pa.rApo,pa.a),
+  altPeri:pa.altPeri,altApo:pa.altApo,footprint:f,
+  constellation:constellationCount(p.alt,p.el),
+  horizonKm:Math.sqrt((R+p.alt)*(R+p.alt)-R*R),
+  lightDelayMs:p.alt/299792.458*1000};
+}
+// --- UI ---
+var cv=document.getElementById("cv"),ctx=null;
+try{ctx=cv&&cv.getContext?cv.getContext("2d"):null;}catch(e){ctx=null;}
+// very simplified continent blobs [lon,lat] polygons (illustrative)
+var LAND=[
+ [[-168,66],[-140,70],[-125,72],[-110,68],[-95,69],[-85,66],[-80,62],[-78,58],[-65,50],[-55,47],[-70,42],[-74,39],[-76,35],[-80,32],[-81,26],[-84,30],[-89,29],[-94,29],[-97,26],[-97,22],[-94,18],[-87,15],[-83,9],[-79,9],[-83,15],[-90,14],[-97,16],[-105,20],[-110,24],[-114,29],[-117,33],[-122,37],[-124,46],[-130,54],[-145,60],[-158,58],[-165,60]],
+ [[-79,9],[-72,12],[-64,10],[-52,5],[-44,-3],[-35,-8],[-39,-15],[-40,-22],[-48,-26],[-52,-33],[-58,-39],[-65,-41],[-65,-45],[-68,-50],[-68,-55],[-71,-54],[-74,-50],[-73,-44],[-73,-37],[-71,-30],[-70,-20],[-70,-15],[-75,-10],[-80,-4],[-80,1],[-77,4]],
+ [[-17,15],[-10,31],[0,36],[10,37],[20,32],[30,31],[35,28],[40,20],[43,12],[48,11],[51,12],[48,5],[42,-2],[40,-10],[36,-20],[33,-26],[28,-33],[20,-35],[17,-32],[14,-22],[12,-15],[9,-1],[9,4],[4,6],[-8,4],[-13,8],[-17,12]],
+ [[-9,43],[-2,49],[0,51],[5,53],[8,55],[8,57],[18,56],[21,60],[25,66],[30,70],[45,68],[60,69],[75,72],[90,75],[105,77],[120,73],[140,72],[160,70],[178,66],[170,60],[158,52],[142,50],[140,40],[129,33],[122,31],[120,25],[110,20],[108,12],[104,8],[100,6],[98,10],[94,17],[89,22],[86,20],[80,15],[77,8],[72,20],[66,25],[57,26],[52,28],[48,30],[44,29],[36,36],[30,36],[27,37],[23,36],[19,42],[12,44],[7,44],[3,43],[-2,37],[-9,37],[-9,43]],
+ [[113,-22],[114,-28],[115,-34],[118,-35],[124,-33],[130,-32],[136,-35],[140,-38],[145,-38],[150,-37],[153,-30],[153,-25],[151,-20],[146,-19],[143,-15],[142,-11],[136,-12],[132,-11],[126,-14],[122,-17],[118,-20],[113,-22]],
+ [[130,31],[133,34],[137,35],[140,36],[141,40],[142,44],[140,45],[138,40],[135,35],[131,33],[130,31]],
+ [[-45,60],[-42,65],[-50,70],[-55,72],[-58,76],[-50,80],[-35,82],[-25,80],[-22,76],[-28,70],[-35,64],[-42,61]]
+];
+function px(lon){return (lon+180)/360*cv.width;} function py(lat){return (90-lat)/180*cv.height;}
+function draw(p){
+ if(!ctx)return;
+ ctx.fillStyle="#0a2438";ctx.fillRect(0,0,cv.width,cv.height);
+ ctx.strokeStyle="rgba(125,211,252,.18)";ctx.lineWidth=1;ctx.fillStyle="#5b7d99";ctx.font="10px sans-serif";
+ var lon,lat;
+ for(lon=-180;lon<=180;lon+=30){ctx.beginPath();ctx.moveTo(px(lon),0);ctx.lineTo(px(lon),cv.height);ctx.stroke();ctx.fillText(lon+"°",px(lon)+3,cv.height-5);}
+ for(lat=-60;lat<=60;lat+=30){ctx.beginPath();ctx.moveTo(0,py(lat));ctx.lineTo(cv.width,py(lat));ctx.stroke();ctx.fillText(lat+"°",4,py(lat)-3);}
+ ctx.strokeStyle="rgba(125,211,252,.45)";ctx.beginPath();ctx.moveTo(0,py(0));ctx.lineTo(cv.width,py(0));ctx.stroke();
+ ctx.fillStyle="#2e6b4f";ctx.strokeStyle="#4ade80";
+ LAND.forEach(function(poly){ctx.beginPath();poly.forEach(function(pt,i){i?ctx.lineTo(px(pt[0]),py(pt[1])):ctx.moveTo(px(pt[0]),py(pt[1]));});ctx.closePath();ctx.fill();ctx.stroke();});
+ // ground track: 2 orbits, break at dateline wrap
+ var orbits=p.alt>10000?1:2, pts=groundTrack(p,orbits,720);
+ ctx.strokeStyle="#facc15";ctx.lineWidth=2;ctx.beginPath();var pen=false;
+ pts.forEach(function(pt,i){
+   if(i>0&&Math.abs(pt.lon-pts[i-1].lon)>180) pen=false;
+   if(!pen){ctx.moveTo(px(pt.lon),py(pt.lat));pen=true;}else ctx.lineTo(px(pt.lon),py(pt.lat));
+ });
+ ctx.stroke();ctx.lineWidth=1;
+ // satellite now (t=0-ish animated via Date) + footprint
+ var T=periodSec(semiMajor(p.alt)), t=(Date.now()/1000)%T;
+ var sp=subPoint(p,t,0), f=footprint(sp.alt,p.el);
+ ctx.fillStyle="rgba(34,211,238,.18)";ctx.strokeStyle="#22d3ee";
+ ctx.beginPath();ctx.ellipse(px(sp.lon),py(sp.lat),
+   f.lambdaDeg/360*cv.width, f.lambdaDeg/180*cv.height,0,0,7);ctx.fill();ctx.stroke();
+ ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(px(sp.lon),py(sp.lat),4,0,7);ctx.fill();
+ ctx.font="15px sans-serif";ctx.fillText("🛰",px(sp.lon)+6,py(sp.lat)-6);
+}
+function fmt(v,n){return v.toLocaleString("en-US",{maximumFractionDigits:n===undefined?1:n,minimumFractionDigits:n===undefined?1:n});}
+function render(){
+ var p=params,c=compute(p);
+ document.getElementById("vAlt").textContent=fmt(p.alt,0)+" km";
+ document.getElementById("vInc").textContent=fmt(p.inc)+"°";
+ document.getElementById("vEcc").textContent=p.ecc.toFixed(3);
+ document.getElementById("vEl").textContent=p.el+"°";
+ var periodTxt=c.periodH>=2?fmt(c.periodH,2)+" 小時":fmt(c.periodMin,1)+" 分鐘";
+ var cards=[
+  ["軌道週期",periodTxt],["每日圈數",fmt(c.revsPerDay,2)+" 圈"],
+  ["圓軌道速度",fmt(c.vCirc,2)+" km/s"],["近地點速度",fmt(c.vPeri,2)+" km/s"],
+  ["遠地點速度",fmt(c.vApo,2)+" km/s"],
+  ["近地點高度",fmt(c.altPeri,0)+" km"],["遠地點高度",fmt(c.altApo,0)+" km"],
+  ["覆蓋足跡半徑",fmt(c.footprint.radiusKm,0)+" km"],
+  ["覆蓋地表比例",fmt(c.footprint.fracPct,2)+" %"],
+  ["全球覆蓋約需",fmt(c.constellation,0)+" 顆"],
+  ["地平線距離",fmt(c.horizonKm,0)+" km"],
+  ["單程光延遲",fmt(c.lightDelayMs,1)+" ms"]
+ ];
+ document.getElementById("cards").innerHTML=cards.map(function(x){
+   return '<div class="card"><span>'+x[0]+'</span><b>'+x[1]+'</b></div>';}).join("");
+ var warn=c.altPeri<160?"⚠️ 近地點低於 160 km，大氣阻力會使軌道快速衰減！":"";
+ var ssoNote=(p.alt>=400&&p.alt<=1200)?"此高度的太陽同步傾角約 "+fmt(ssoInclination(p.alt),1)+"°。":"";
+ document.getElementById("note").innerHTML=
+  "📐 公式：週期 T=2π√(a³/μ)（克卜勒第三定律）、速度 v=√(μ(2/r−1/a))（vis-viva）、"+
+  "足跡半角 λ=acos(R/(R+h)·cos(仰角))−仰角。星座數＝⌈1.35÷覆蓋比例⌉（含重疊裕度的面積下限估算）。<br>"+
+  ssoNote+" "+warn;
+ draw(p);
+}
+function setParams(p){
+ ["alt","inc","ecc","el"].forEach(function(k){if(typeof p[k]==="number")params[k]=p[k];});
+ document.getElementById("alt").value=params.alt;
+ document.getElementById("inc").value=params.inc;
+ document.getElementById("ecc").value=params.ecc;
+ document.getElementById("el").value=params.el;
+ render(); return params;
+}
+["alt","inc","ecc","el"].forEach(function(k){
+ document.getElementById(k).addEventListener("input",function(e){
+   params[k]=parseFloat(e.target.value); markPreset(null); render();
+ });
+});
+var presetBox=document.getElementById("presets"), presetBtns={};
+Object.keys(PRESETS).forEach(function(key){
+ var b=document.createElement("button");b.textContent=PRESETS[key].name;b.dataset.key=key;
+ b.addEventListener("click",function(){
+   var pr=PRESETS[key];setParams({alt:pr.alt,inc:pr.inc,ecc:pr.ecc});markPreset(key);
+   document.getElementById("note").innerHTML="💡 "+pr.desc+"<br>"+document.getElementById("note").innerHTML;
+ });
+ presetBox.appendChild(b);presetBtns[key]=b;
+});
+function markPreset(key){Object.keys(presetBtns).forEach(function(k){
+ presetBtns[k].className=(k===key)?"on":"";});}
+render();
+if(typeof setInterval==="function") setInterval(function(){draw(params);},500);
+
+window.__app={params:function(){return params;},setParams:setParams,compute:compute,
+ periodSec:periodSec,circularVel:circularVel,visViva:visViva,periApo:periApo,
+ footprint:footprint,constellationCount:constellationCount,subPoint:subPoint,
+ groundTrack:groundTrack,ssoInclination:ssoInclination,keplerE:keplerE,
+ PRESETS:PRESETS,constants:{R:R,MU:MU,OMEGA_E:OMEGA_E}};
+})();
+</script>
+</body>
+</html>
